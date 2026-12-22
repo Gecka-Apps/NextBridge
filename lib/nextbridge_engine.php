@@ -118,6 +118,12 @@ class nextbridge_engine
                         'label'      => 'nextbridge.addtocalendar',
                     ), 'attachmentmenu');
 
+                    // Answers to invitations: let Nextcloud's calendar server send them (its own reply mail)
+                    $plugin->rc->output->set_env(
+                        'nextbridge_nextcloud_reply',
+                        (bool) $plugin->rc->config->get('nextbridge_itip_nextcloud_reply', false)
+                    );
+
                     // The user's addresses: the invitation banner finds the user among the attendees
                     $plugin->rc->output->set_env('nextbridge_emails', array_map(function ($identity) {
                         return strtolower($identity['email']);

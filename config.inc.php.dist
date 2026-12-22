@@ -16,3 +16,13 @@
 // No configuration is required here - the plugin automatically detects
 // if the Nextcloud bridge is available.
 // =============================================================================
+
+// Answers to calendar invitations (Accept / Maybe / Decline in the invitation banner).
+// false: NextBridge puts the event into the calendar through the bridge and sends the
+//        reply to the organizer itself, through Roundcube's SMTP.
+// true:  NextBridge saves the event through Nextcloud's CalDAV server, which then sends
+//        its own reply (Nextcloud's styled mail). Declined invitations are kept in the
+//        calendar as declined, as Nextcloud does. If Nextcloud sends nothing (e.g. the
+//        invited address is not one of the user's Nextcloud addresses), NextBridge sends
+//        the reply itself.
+$config['nextbridge_itip_nextcloud_reply'] = false;

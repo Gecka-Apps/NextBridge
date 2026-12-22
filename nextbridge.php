@@ -52,6 +52,7 @@ class nextbridge extends rcube_plugin
     public function init(): void
     {
         $this->rc = rcube::get_instance();
+        $this->load_config();
         $this->add_hook('startup', [$this, 'startup']);
         $this->register_action('plugin.nextbridge-itip-reply', [$this, 'itipReply']);
         $this->register_action('plugin.nextbridge-itip-mark', [$this, 'itipMark']);
@@ -91,8 +92,9 @@ class nextbridge extends rcube_plugin
     }
 
     /**
-     * Action handler: remember on the message that it was put into the calendar
-     * (without an answer to the organizer). Expects _uid and _mbox by POST.
+     * Action handler: remember on the message what was done with it. Expects _uid and _mbox
+     * by POST, and optionally _status (accepted, tentative or declined) when the answer was
+     * sent by Nextcloud, and _calendar=0 when the event did not go into the calendar.
      *
      * @return void
      */
@@ -105,8 +107,8 @@ class nextbridge extends rcube_plugin
         $this->engine->markItip(
             (string) rcube_utils::get_input_string('_uid', rcube_utils::INPUT_POST),
             (string) rcube_utils::get_input_string('_mbox', rcube_utils::INPUT_POST, true),
-            null,
-            true
+            strtoupper((string) rcube_utils::get_input_string('_status', rcube_utils::INPUT_POST)) ?: null,
+            rcube_utils::get_input_string('_calendar', rcube_utils::INPUT_POST) !== '0'
         );
 
         $this->rc->output->send();

@@ -1121,6 +1121,12 @@ function nextbridge_itip_calendar_saved() {
  * @param {boolean} rsvp - Whether the organizer asked for an answer
  */
 function nextbridge_itip_respond(status, ics, partId, rsvp) {
+    if (rcmail.env.nextbridge_nextcloud_reply && rsvp && nextbridge_itip_calendars.length
+        && !/^RECURRENCE-ID[;:]/im.test(ics.replace(/\r?\n[ \t]/g, ''))) {
+        nextbridge_itip_respond_caldav(status, ics, partId);
+        return;
+    }
+
     var sendReply = function(inCalendar) {
         if (inCalendar) {
             nextbridge_itip_state.calendar = true;
@@ -1249,27 +1255,11 @@ function nextbridge_default_calendar(calendarUrl) {
     }
 
     var inbox = calendarUrl.replace(/\/+$/, '').replace(/[^\/]+$/, '') + 'inbox/';
-    var token = null;
-    try {
-        var nc = win.parent;
-        token = (nc.OC && nc.OC.requestToken) || nc.document.head.getAttribute('data-requesttoken');
-    } catch (e) {
-        // No token: the request is likely refused, and the fallback is used
-    }
 
-    var headers = { 'Content-Type': 'application/xml; charset=utf-8', 'Depth': '0' };
-    if (token) {
-        headers.requesttoken = token;
-    }
-
-    return window.fetch(inbox, {
-        method: 'PROPFIND',
-        credentials: 'include',
-        headers: headers,
-        body: '<?xml version="1.0" encoding="utf-8"?>' +
-            '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
-            '<d:prop><c:schedule-default-calendar-URL/></d:prop></d:propfind>'
-    })
+    return nextbridge_dav('PROPFIND', inbox, { 'Content-Type': 'application/xml; charset=utf-8', 'Depth': '0' },
+        '<?xml version="1.0" encoding="utf-8"?>' +
+        '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
+        '<d:prop><c:schedule-default-calendar-URL/></d:prop></d:propfind>')
         .then(function(response) {
             return response.ok ? response.text() : '';
         })
@@ -1284,6 +1274,175 @@ function nextbridge_default_calendar(calendarUrl) {
         })
         .catch(function() {
             return null;
+        });
+}
+
+/**
+ * Send a request to Nextcloud's WebDAV server, as the logged-in Nextcloud user
+ * (session cookie plus the page's CSRF token, like Nextcloud's own apps).
+ *
+ * @param {string} method - HTTP method
+ * @param {string} url - URL on the Nextcloud server
+ * @param {Object} headers - Request headers
+ * @param {string} [body] - Request body
+ * @returns {Promise<Response>}
+ */
+function nextbridge_dav(method, url, headers, body) {
+    var win = nextbridge_nextcloud_window();
+    try {
+        var nc = win.parent;
+        var token = (nc.OC && nc.OC.requestToken) || nc.document.head.getAttribute('data-requesttoken');
+        if (token) {
+            headers.requesttoken = token;
+        }
+    } catch (e) {
+        // No token: Nextcloud likely refuses the request, and the caller falls back
+    }
+
+    return window.fetch(url, { method: method, credentials: 'include', headers: headers, body: body });
+}
+
+/**
+ * Look for an event by UID in the user's calendars.
+ *
+ * @param {string} uid - The event's UID
+ * @returns {Promise<Object|null>} {href, etag} of the first match, or null
+ */
+function nextbridge_caldav_find(uid) {
+    var xmlUid = uid.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    var body = '<?xml version="1.0" encoding="utf-8"?>' +
+        '<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
+        '<d:prop><d:getetag/></d:prop>' +
+        '<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">' +
+        '<c:prop-filter name="UID"><c:text-match collation="i;octet">' + xmlUid + '</c:text-match></c:prop-filter>' +
+        '</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
+
+    return Promise.all(nextbridge_itip_calendars.map(function(cal) {
+        return nextbridge_dav('REPORT', cal.url, { 'Content-Type': 'application/xml; charset=utf-8', 'Depth': '1' }, body)
+            .then(function(response) {
+                if (!response.ok) {
+                    throw new Error('REPORT ' + response.status);
+                }
+                return response.text();
+            })
+            .then(function(text) {
+                var doc = new DOMParser().parseFromString(text, 'application/xml');
+                var responses = doc.getElementsByTagNameNS('DAV:', 'response');
+                for (var i = 0; i < responses.length; i++) {
+                    var href = responses[i].getElementsByTagNameNS('DAV:', 'href')[0];
+                    var etag = responses[i].getElementsByTagNameNS('DAV:', 'getetag')[0];
+                    if (href && /\.ics$/i.test(href.textContent.trim())) {
+                        return { href: href.textContent.trim(), etag: etag ? etag.textContent.trim() : null };
+                    }
+                }
+                return null;
+            });
+    })).then(function(found) {
+        for (var i = 0; i < found.length; i++) {
+            if (found[i]) {
+                return found[i];
+            }
+        }
+        return null;
+    });
+}
+
+/**
+ * Answer an invitation through Nextcloud's CalDAV server.
+ *
+ * The event is saved with the user's answer (declined ones too, as Nextcloud Mail does), and
+ * Nextcloud's scheduling sends its own reply to the organizer. Nextcloud notes the result on
+ * the organizer (SCHEDULE-STATUS); when it sent nothing (an address Nextcloud does not know
+ * as the user's, for instance), NextBridge sends the reply itself.
+ *
+ * @param {string} status - ACCEPTED, TENTATIVE or DECLINED
+ * @param {string} ics - The invitation
+ * @param {string} partId - MIME part ID of the invitation
+ */
+function nextbridge_itip_respond_caldav(status, ics, partId) {
+    var body = nextbridge_ics_set_partstat(ics, status, rcmail.env.nextbridge_emails || [])
+        .replace(/\r?\n[ \t]/g, '')
+        .replace(/^METHOD:.*(\r?\n|$)/im, '');
+    var event = nextbridge_ics_parse(body);
+    var uidProp = event ? event.get('UID') : null;
+    var select = nextbridge_itip_banner ? nextbridge_itip_banner.find('.nextbridge-itip-calendar select') : $();
+    var chosen = nextbridge_itip_calendars[select.val()] || nextbridge_itip_calendars[0];
+    if (!uidProp || !uidProp.value) {
+        rcmail.display_message(rcmail.gettext('nextbridge.eventadderror').replace('$error', 'UID'), 'error');
+        return;
+    }
+    var uid = uidProp.value.trim();
+
+    var lock = rcmail.set_busy(true, 'sendingmessage');
+    var target;
+    var existed = false;
+
+    nextbridge_caldav_find(uid)
+        .then(function(found) {
+            var headers = { 'Content-Type': 'text/calendar; charset=utf-8' };
+            if (found) {
+                existed = true;
+                target = found.href;
+                if (found.etag) {
+                    headers['If-Match'] = found.etag;
+                }
+            } else {
+                var name = (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID()
+                    : Date.now() + '-' + Math.random().toString(36).slice(2)) + '.ics';
+                target = chosen.url.replace(/\/*$/, '/') + name;
+                headers['If-None-Match'] = '*';
+            }
+            return nextbridge_dav('PUT', target, headers, body);
+        })
+        .then(function(response) {
+            if (!response.ok) {
+                throw new Error('HTTP ' + response.status);
+            }
+            if (status !== 'DECLINED') {
+                nextbridge_last_calendar(chosen.url);
+            }
+            // Same notices as the bridge gives (a newly declined event is not announced as added)
+            if (existed || status !== 'DECLINED') {
+                rcmail.display_message(rcmail.gettext(existed ? 'nextbridge.eventupdated' : 'nextbridge.eventadded'), 'confirmation');
+            }
+            // Did Nextcloud send the reply? It notes the result on the organizer.
+            return nextbridge_dav('GET', target, {}).then(function(r) {
+                return r.ok ? r.text() : '';
+            });
+        })
+        .then(function(saved) {
+            var stored = saved ? nextbridge_ics_parse(saved) : null;
+            var organizer = stored ? stored.get('ORGANIZER') : null;
+            var scheduleStatus = organizer ? String(organizer.params['SCHEDULE-STATUS'] || '') : '';
+
+            nextbridge_itip_state.calendar = true;
+            if (/^1\./.test(scheduleStatus)) {
+                rcmail.set_busy(false, null, lock);
+                nextbridge_itip_state.status = status;
+                nextbridge_itip_show_state();
+                rcmail.display_message(rcmail.gettext('nextbridge.itipreplysent'), 'confirmation');
+                rcmail.http_post('plugin.nextbridge-itip-mark', {
+                    _uid: rcmail.env.uid,
+                    _mbox: rcmail.env.mailbox,
+                    _status: status.toLowerCase()
+                });
+                return;
+            }
+
+            // Nextcloud sent nothing: send the reply through Roundcube, as without this option
+            nextbridge_itip_show_state();
+            rcmail.http_post('plugin.nextbridge-itip-reply', {
+                _uid: rcmail.env.uid,
+                _mbox: rcmail.env.mailbox,
+                _part: partId,
+                _status: status.toLowerCase(),
+                _calendar: 1
+            }, lock);
+        })
+        .catch(function(error) {
+            rcmail.set_busy(false, null, lock);
+            var errorMessage = error && error.message ? error.message : String(error);
+            rcmail.display_message(rcmail.gettext('nextbridge.eventadderror').replace('$error', errorMessage), 'error');
         });
 }
 
@@ -1343,7 +1502,7 @@ function nextbridge_itip_show_state() {
             .text(rcmail.gettext('nextbridge.itipanswered' + status.toLowerCase()))
             .appendTo(box);
     }
-    if (nextbridge_itip_state.calendar) {
+    if (nextbridge_itip_state.calendar && status !== 'DECLINED') {
         $('<span class="nextbridge-itip-saved">').text(rcmail.gettext('nextbridge.itipincalendar')).appendTo(box);
     }
 
