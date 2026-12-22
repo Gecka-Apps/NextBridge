@@ -10,10 +10,12 @@
 - Replies carry DTSTART/DTEND/DURATION, LOCATION, the VTIMEZONE components and X-MICROSOFT-CDO-OWNERAPPTID, like Outlook's and Google's, for more reliable matching by Exchange.
 - New localized labels for the banner (en_US, de_DE, fr_FR, pt_BR).
 - The banner has its own calendar list (with the calendar's color), preselecting Nextcloud's default calendar (`schedule-default-calendar-URL` of the CalDAV inbox), else the calendar used last. Accept, Maybe and Add to calendar save there without a dialog; the dialog stays as fallback. The list is hidden once the event is in a calendar.
-- Option `nextbridge_itip_nextcloud_reply` (default `false`): answers to invitations are saved through Nextcloud's CalDAV server instead of the bridge, so Nextcloud's scheduling sends its own reply to the organizer (Nextcloud's styled mail). Declined invitations are kept in the calendar as declined, as Nextcloud Mail does. An existing event with the same UID is updated in place. When Nextcloud sends nothing (no `SCHEDULE-STATUS` 1.x on the organizer, e.g. the invited address is not one of the user's Nextcloud addresses), NextBridge sends the reply itself through Roundcube's SMTP.
+- Option `nextbridge_itip_nextcloud_reply` (default `false`): answers to invitations are saved through Nextcloud's CalDAV server instead of the bridge, so Nextcloud's scheduling sends its own reply to the organizer (Nextcloud's styled mail). Declined invitations are kept in the calendar as declined, as Nextcloud Mail does. An existing event with the same UID is updated in place. When Nextcloud sends nothing (no `SCHEDULE-STATUS` 1.x on the organizer, e.g. the invited address is not one of the user's Nextcloud addresses), NextBridge sends the reply itself through Roundcube's SMTP. The saved event carries `SCHEDULE-FORCE-SEND=REPLY` on the organizer, so Nextcloud also replies when the answer did not change (an updated invitation).
 - An invitation already answered shows it on top of the banner as a colored label ("You accepted this invitation", "Saved in your Nextcloud calendar"); the banner takes the answer's color, and the buttons are offered as "Change your answer".
 
 ### Fixed
+
+- The banner of a METHOD:REPLY said "Reply to your invitation" for every reply, also the user's own replies (Sent folder) and replies to other people's invitations. It now shows "Your answer to an invitation" with the user's answer, "Reply to your invitation", or "Reply to an invitation".
 
 - Inside Nextcloud, messages could not be dragged to folders when the frame was 1024 px wide or less at page load: Elastic takes that for a touch device. With a mouse or trackpad NextBridge switches dragging back on (its script is now also loaded in the main mail view).
 
