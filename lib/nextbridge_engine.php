@@ -163,6 +163,8 @@ class nextbridge_engine
                 'itipevent',
                 'itipcancelled',
                 'itipreply',
+                'itipyourreply',
+                'itipreplyother',
                 'itipaccept',
                 'itiptentative',
                 'itipdecline',

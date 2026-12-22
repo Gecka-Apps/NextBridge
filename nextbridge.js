@@ -1000,7 +1000,13 @@ function nextbridge_itip_render(event, ics, partId) {
     } else if (method === 'CANCEL') {
         kind = 'itipcancelled';
     } else if (method === 'REPLY') {
-        kind = 'itipreply';
+        // The user's own answer (e.g. in Sent), an answer to the user's invitation, or another one
+        var firstReplier = event.all('ATTENDEE')[0];
+        if (firstReplier && emails.indexOf(nextbridge_ics_mailto(firstReplier.value)) >= 0) {
+            kind = 'itipyourreply';
+        } else {
+            kind = isOrganizer ? 'itipreply' : 'itipreplyother';
+        }
     } else {
         return;
     }
@@ -1036,7 +1042,14 @@ function nextbridge_itip_render(event, ics, partId) {
         if (replier && /^(accepted|tentative|declined)$/.test(replyStatus)) {
             var replierName = replier.params.CN || nextbridge_ics_mailto(replier.value);
             $('<li class="nextbridge-itip-who">')
-                .text(rcmail.gettext('nextbridge.itipreply' + replyStatus).replace('$name', replierName))
+                .text(kind === 'itipyourreply'
+                    ? rcmail.gettext('nextbridge.itipanswered' + replyStatus)
+                    : rcmail.gettext('nextbridge.itipreply' + replyStatus).replace('$name', replierName))
+                .appendTo(details);
+        }
+        if (organizer && !isOrganizer) {
+            $('<li class="nextbridge-itip-who">')
+                .text(rcmail.gettext('nextbridge.itiporganizer').replace('$name', organizerName))
                 .appendTo(details);
         }
     } else if (organizer && !isOrganizer) {
@@ -1362,7 +1375,9 @@ function nextbridge_caldav_find(uid) {
 function nextbridge_itip_respond_caldav(status, ics, partId) {
     var body = nextbridge_ics_set_partstat(ics, status, rcmail.env.nextbridge_emails || [])
         .replace(/\r?\n[ \t]/g, '')
-        .replace(/^METHOD:.*(\r?\n|$)/im, '');
+        .replace(/^METHOD:.*(\r?\n|$)/im, '')
+        // Reply even when the answer is the same as before (an updated invitation; RFC 6638)
+        .replace(/^ORGANIZER(?![^:\r\n]*SCHEDULE-FORCE-SEND)([;:])/gim, 'ORGANIZER;SCHEDULE-FORCE-SEND=REPLY$1');
     var event = nextbridge_ics_parse(body);
     var uidProp = event ? event.get('UID') : null;
     var select = nextbridge_itip_banner ? nextbridge_itip_banner.find('.nextbridge-itip-calendar select') : $();
