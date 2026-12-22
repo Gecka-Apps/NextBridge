@@ -932,6 +932,9 @@ function nextbridge_itip_init() {
     rcmail.addEventListener('plugin.nextbridge_itip_replied', function(data) {
         rcmail.display_message(rcmail.gettext('nextbridge.itipreplysent'), 'confirmation');
         nextbridge_itip_state.status = (data && data.status ? data.status : '').toUpperCase();
+        if (nextbridge_itip_banner) {
+            nextbridge_itip_banner.find('.nextbridge-itip-note textarea').val('');
+        }
         nextbridge_itip_show_state();
     });
 
@@ -1071,6 +1074,14 @@ function nextbridge_itip_render(event, ics, partId) {
         nextbridge_itip_load_calendars(calendarRow);
     }
 
+    if (method === 'REQUEST' && !isOrganizer && rsvp) {
+        // Optional note, sent with the answer (then by NextBridge: Nextcloud's reply cannot carry one)
+        var noteRow = $('<div class="nextbridge-itip-note">').appendTo(banner);
+        var noteId = 'nextbridge-itip-note-' + Date.now();
+        $('<label>').attr('for', noteId).text(rcmail.gettext('nextbridge.itipnote')).appendTo(noteRow);
+        $('<textarea class="form-control" rows="2" maxlength="2000">').attr('id', noteId).appendTo(noteRow);
+    }
+
     if (method === 'REQUEST' && !isOrganizer) {
         $('<div class="nextbridge-itip-change">').text(rcmail.gettext('nextbridge.itipchangeanswer')).hide().appendTo(banner);
     }
@@ -1160,7 +1171,8 @@ function nextbridge_itip_respond(status, ics, partId, rsvp) {
             _mbox: rcmail.env.mailbox,
             _part: partId,
             _status: status.toLowerCase(),
-            _calendar: inCalendar ? 1 : 0
+            _calendar: inCalendar ? 1 : 0,
+            _note: nextbridge_itip_note()
         }, lock);
     };
 
@@ -1173,6 +1185,16 @@ function nextbridge_itip_respond(status, ics, partId, rsvp) {
     nextbridge_itip_to_calendar(updated, function() {
         sendReply(true);
     });
+}
+
+/**
+ * The note for the organizer typed in the banner.
+ *
+ * @returns {string}
+ */
+function nextbridge_itip_note() {
+    var field = nextbridge_itip_banner ? nextbridge_itip_banner.find('.nextbridge-itip-note textarea') : $();
+    return field.length ? $.trim(field.val() || '') : '';
 }
 
 /** @type {Array} Calendars offered in the banner */
@@ -1373,11 +1395,15 @@ function nextbridge_caldav_find(uid) {
  * @param {string} partId - MIME part ID of the invitation
  */
 function nextbridge_itip_respond_caldav(status, ics, partId) {
+    // With a note NextBridge answers (Nextcloud's reply has no room for it), and Nextcloud is told not to
+    var note = nextbridge_itip_note();
     var body = nextbridge_ics_set_partstat(ics, status, rcmail.env.nextbridge_emails || [])
         .replace(/\r?\n[ \t]/g, '')
-        .replace(/^METHOD:.*(\r?\n|$)/im, '')
+        .replace(/^METHOD:.*(\r?\n|$)/im, '');
+    if (!note) {
         // Reply even when the answer is the same as before (an updated invitation; RFC 6638)
-        .replace(/^ORGANIZER(?![^:\r\n]*SCHEDULE-FORCE-SEND)([;:])/gim, 'ORGANIZER;SCHEDULE-FORCE-SEND=REPLY$1');
+        body = body.replace(/^ORGANIZER(?![^:\r\n]*SCHEDULE-FORCE-SEND)([;:])/gim, 'ORGANIZER;SCHEDULE-FORCE-SEND=REPLY$1');
+    }
     var event = nextbridge_ics_parse(body);
     var uidProp = event ? event.get('UID') : null;
     var select = nextbridge_itip_banner ? nextbridge_itip_banner.find('.nextbridge-itip-calendar select') : $();
@@ -1395,6 +1421,9 @@ function nextbridge_itip_respond_caldav(status, ics, partId) {
     nextbridge_caldav_find(uid)
         .then(function(found) {
             var headers = { 'Content-Type': 'text/calendar; charset=utf-8' };
+            if (note) {
+                headers['Schedule-Reply'] = 'F';
+            }
             if (found) {
                 existed = true;
                 target = found.href;
@@ -1420,6 +1449,9 @@ function nextbridge_itip_respond_caldav(status, ics, partId) {
             if (existed || status !== 'DECLINED') {
                 rcmail.display_message(rcmail.gettext(existed ? 'nextbridge.eventupdated' : 'nextbridge.eventadded'), 'confirmation');
             }
+            if (note) {
+                return '';
+            }
             // Did Nextcloud send the reply? It notes the result on the organizer.
             return nextbridge_dav('GET', target, {}).then(function(r) {
                 return r.ok ? r.text() : '';
@@ -1444,14 +1476,15 @@ function nextbridge_itip_respond_caldav(status, ics, partId) {
                 return;
             }
 
-            // Nextcloud sent nothing: send the reply through Roundcube, as without this option
+            // Nextcloud sent nothing (or a note goes along): send the reply through Roundcube
             nextbridge_itip_show_state();
             rcmail.http_post('plugin.nextbridge-itip-reply', {
                 _uid: rcmail.env.uid,
                 _mbox: rcmail.env.mailbox,
                 _part: partId,
                 _status: status.toLowerCase(),
-                _calendar: 1
+                _calendar: 1,
+                _note: note
             }, lock);
         })
         .catch(function(error) {

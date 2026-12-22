@@ -200,6 +200,22 @@ li.nextbridge-itip-who::before {
   margin-right: .5rem;
 }
 
+.nextbridge-itip-note {
+  margin-top: .75rem;
+  max-width: 36rem;
+}
+
+.nextbridge-itip-note label {
+  display: block;
+  margin-bottom: .2rem;
+  font-size: .85rem;
+  opacity: .8;
+}
+
+.nextbridge-itip-note textarea {
+  resize: vertical;
+}
+
 .nextbridge-itip-change {
   margin-top: .75rem;
   font-size: .85rem;

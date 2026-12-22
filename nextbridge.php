@@ -137,7 +137,8 @@ class nextbridge extends rcube_plugin
             (string) rcube_utils::get_input_string('_uid', rcube_utils::INPUT_POST),
             (string) rcube_utils::get_input_string('_mbox', rcube_utils::INPUT_POST, true),
             (string) rcube_utils::get_input_string('_part', rcube_utils::INPUT_POST),
-            $status
+            $status,
+            mb_substr((string) rcube_utils::get_input_string('_note', rcube_utils::INPUT_POST), 0, 2000)
         );
 
         if ($error !== null) {

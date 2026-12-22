@@ -88,6 +88,7 @@ class nextbridge_itip
      * @param string[] $emails       The user's addresses.
      * @param string   $defaultEmail Address to answer with if none of $emails is invited.
      * @param string   $defaultName  Name for that address.
+     * @param string   $comment      A note for the organizer (COMMENT), or ''.
      *
      * @return array|null ['ics', 'organizer', 'organizer_name', 'attendee', 'summary'],
      *                    or null if this is no invitation the user can answer.
@@ -97,7 +98,8 @@ class nextbridge_itip
         string $status,
         array $emails,
         string $defaultEmail,
-        string $defaultName
+        string $defaultName,
+        string $comment = ''
     ): ?array {
         $status = strtoupper($status);
         if (!in_array($status, self::STATUSES, true)) {
@@ -174,8 +176,9 @@ class nextbridge_itip
             self::timezones($ics),
             ['BEGIN:VEVENT'],
             $keep,
+            [$attendeeLine],
+            trim($comment) !== '' ? ['COMMENT:' . self::escape(trim($comment))] : [],
             [
-                $attendeeLine,
                 'DTSTAMP:' . gmdate('Ymd\THis\Z'),
                 'END:VEVENT',
                 'END:VCALENDAR',
@@ -189,6 +192,20 @@ class nextbridge_itip
             'attendee'       => $attendee,
             'summary'        => $summary,
         ];
+    }
+
+    /**
+     * Escape a TEXT value (RFC 5545, 3.3.11).
+     *
+     * @param string $text The text.
+     *
+     * @return string
+     */
+    public static function escape(string $text): string
+    {
+        $text = str_replace(["\r\n", "\r"], "\n", $text);
+
+        return str_replace(['\\', ';', ',', "\n"], ['\\\\', '\\;', '\\,', '\\n'], $text);
     }
 
     /**

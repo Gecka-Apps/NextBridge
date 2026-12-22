@@ -32,7 +32,7 @@ This plugin uses the Nextcloud file bridge provided by a compatible Nextcloud ap
 
 All file and calendar operations are executed by Nextcloud itself - Roundcube only sends requests via postMessage to the parent window.
 
-The one exception is the answer to an invitation: the bridge writes events directly into the calendar, without Nextcloud's scheduling, so Nextcloud would not notify the organizer. NextBridge therefore sends the reply itself, from the invited identity through Roundcube's SMTP, like any mail client does. Declining sends only the reply and adds nothing to the calendar. With `$config['nextbridge_itip_nextcloud_reply'] = true;` (see `config.inc.php.dist`) the answer is instead saved through Nextcloud's CalDAV server and Nextcloud sends its own reply; NextBridge only steps in when Nextcloud sends nothing.
+The one exception is the answer to an invitation: the bridge writes events directly into the calendar, without Nextcloud's scheduling, so Nextcloud would not notify the organizer. NextBridge therefore sends the reply itself, from the invited identity through Roundcube's SMTP, like any mail client does. Declining sends only the reply and adds nothing to the calendar. With `$config['nextbridge_itip_nextcloud_reply'] = true;` (see `config.inc.php.dist`) the answer is instead saved through Nextcloud's CalDAV server and Nextcloud sends its own reply; NextBridge only steps in when Nextcloud sends nothing. A note for the organizer can be added to any answer; it is sent in NextBridge's reply, since Nextcloud's reply has no room for one.
 
 ## Requirements
 

@@ -164,6 +164,7 @@ class nextbridge_engine
                 'itipcancelled',
                 'itipreply',
                 'itipyourreply',
+                'itipnote',
                 'itipreplyother',
                 'itipaccept',
                 'itiptentative',
@@ -205,10 +206,11 @@ class nextbridge_engine
      * @param string $mbox   Folder of the message.
      * @param string $part   MIME part ID of the invitation.
      * @param string $status ACCEPTED, TENTATIVE or DECLINED.
+     * @param string $note   A note for the organizer (in the text and as COMMENT), or ''.
      *
      * @return string|null Null when sent, otherwise the label of the error.
      */
-    public function sendItipReply(string $uid, string $mbox, string $part, string $status): ?string
+    public function sendItipReply(string $uid, string $mbox, string $part, string $status, string $note = ''): ?string
     {
         $rc = $this->plugin->rc;
 
@@ -233,7 +235,8 @@ class nextbridge_engine
             return $identity['email'];
         }, $identities);
 
-        $reply = nextbridge_itip::buildReply($ics, $status, $emails, $default['email'], (string) $default['name']);
+        $note = trim(str_replace(["\r\n", "\r"], "\n", $note));
+        $reply = nextbridge_itip::buildReply($ics, $status, $emails, $default['email'], (string) $default['name'], $note);
         if ($reply === null) {
             return 'itipreplyerror';
         }
@@ -253,6 +256,10 @@ class nextbridge_engine
             'name' => 'itipbody' . $key,
             'vars' => ['name' => $from['name'] !== '' ? $from['name'] : $from['email'], 'title' => $title],
         ]);
+
+        if ($note !== '') {
+            $body .= "\n\n" . $this->plugin->gettext('itipnoteheading') . "\n" . $note;
+        }
 
         $mime = new Mail_mime([
             'eol'           => "\r\n",
