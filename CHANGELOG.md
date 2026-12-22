@@ -16,7 +16,7 @@
 
 - Exchange invitations were not found again in the calendar: their long UID is folded over two lines, and the bridge reads only the first line. NextBridge now unfolds the event before it hands it to the bridge.
 
-- "Nextcloud file bridge not available" right after a page load: the bridge app injects the bridge only on the frame's load event (after every image has arrived). When the bridge is missing, NextBridge now asks for the injection at once.
+- "Nextcloud file bridge not available" right after a page load: the bridge app injects the bridge only on the frame's load event (after every image has arrived). When the bridge is missing, NextBridge now asks for the injection at once, and if that does not help (the bridge app listens for the frame's load event only if the frame was still loading when Nextcloud started, so after a navigation such as opening compose nobody injects the client) it installs its own client speaking the same postMessage protocol.
 
 ## [1.1.0] - 2026-02-09
 

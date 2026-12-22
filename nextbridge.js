@@ -187,10 +187,114 @@ function nextbridge_request_injection() {
     }
     try {
         win.frameElement.dispatchEvent(new Event('load'));
-        return win.NextcloudBridge || null;
     } catch (e) {
-        return null;
+        // ignore, see below
     }
+    if (!win.NextcloudBridge) {
+        // The bridge app listens for "load" only if the frame was still loading when Nextcloud
+        // started; after a navigation in the frame (e.g. to compose) nobody injects the client.
+        // Install a client speaking the same postMessage protocol.
+        try {
+            nextbridge_install_client(win);
+        } catch (e) {
+            return null;
+        }
+    }
+    return win.NextcloudBridge || null;
+}
+
+/**
+ * Install a Nextcloud bridge client in the frame Nextcloud embeds, compatible with the one the
+ * bridge app injects: requests go to the parent (Nextcloud) by postMessage as
+ * {action, requestId, ...}; Nextcloud answers the frame with the same requestId and success,
+ * error and the result fields.
+ *
+ * @param {Window} win - The window whose frame element Nextcloud embeds
+ */
+function nextbridge_install_client(win) {
+    if (win.NextcloudBridge) {
+        return;
+    }
+    var pending = {};
+
+    win.addEventListener('message', function(event) {
+        var data = event.data;
+        if (event.source !== win.parent || !data || !data.requestId || !data.action) {
+            return;
+        }
+        var request = pending[data.requestId];
+        if (!request) {
+            return;
+        }
+        delete pending[data.requestId];
+        if (data.success) {
+            request.resolve(data);
+        } else {
+            request.reject(new Error(data.error || 'Unknown error'));
+        }
+    });
+
+    var send = function(message, timeoutMs) {
+        return new Promise(function(resolve, reject) {
+            var requestId = 'req_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+            message.requestId = requestId;
+            pending[requestId] = { resolve: resolve, reject: reject };
+            setTimeout(function() {
+                if (pending[requestId]) {
+                    delete pending[requestId];
+                    reject(new Error('Request timeout'));
+                }
+            }, timeoutMs || 300000);
+            win.parent.postMessage(message, win.location.origin);
+        });
+    };
+
+    win.NextcloudBridge = {
+        nextbridgeClient: true,
+        pickFiles: function(options) {
+            options = options || {};
+            return send({ action: 'pickFile', multiple: options.multiple !== false, mimeTypes: options.mimeTypes })
+                .then(function(response) { return response.files || []; });
+        },
+        saveFile: function(filename, content, mimeType) {
+            return send({ action: 'saveFile', filename: filename, content: content, mimeType: mimeType })
+                .then(function(response) { return response.path || ''; });
+        },
+        saveFiles: function(files) {
+            return send({ action: 'saveFiles', files: files })
+                .then(function(response) { return response.path || ''; });
+        },
+        createShareLink: function() {
+            return send({ action: 'createShareLink' })
+                .then(function(response) { return { url: response.url || '', filename: response.filename || '' }; });
+        },
+        getCalendars: function() {
+            return send({ action: 'getCalendars' })
+                .then(function(response) { return response.calendars || []; });
+        },
+        addToCalendar: function(calendarUrl, icsContent) {
+            return send({ action: 'addToCalendar', calendarUrl: calendarUrl, icsContent: icsContent });
+        },
+        blobToBase64: function(blob) {
+            return new Promise(function(resolve, reject) {
+                var reader = new FileReader();
+                reader.onload = function() {
+                    var result = reader.result;
+                    resolve(result.split(',')[1] || result);
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            });
+        },
+        base64ToBlob: function(base64, mimeType) {
+            var binary = atob(base64);
+            var bytes = new Uint8Array(binary.length);
+            for (var i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+        }
+    };
 }
 
 /**
