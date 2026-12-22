@@ -40,3 +40,91 @@ button.nextbridge-attach.nextbridge-sharelink::before {
 #nextbridge-calendar-dialog select option {
   padding: 5px;
 }
+
+/* Calendar invitation banner (message view, inside Nextcloud) */
+.nextbridge-itip {
+  border: 1px solid #ddd;
+  border-left: 4px solid #37beff;
+  border-radius: 4px;
+  background: #f4f8fa;
+  padding: .75rem 1rem;
+  margin: 0 0 1rem 0;
+}
+
+.nextbridge-itip.nextbridge-itip-cancel {
+  border-left-color: #ff5552;
+}
+
+.nextbridge-itip-kind {
+  font-size: .75rem;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  opacity: .7;
+}
+
+.nextbridge-itip-title {
+  font-size: 1.15rem;
+  font-weight: bold;
+  margin: .1rem 0 .4rem 0;
+}
+
+.nextbridge-itip-cancel .nextbridge-itip-title {
+  text-decoration: line-through;
+}
+
+ul.nextbridge-itip-details {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+ul.nextbridge-itip-details li {
+  margin: .15rem 0;
+  overflow-wrap: anywhere;
+}
+
+ul.nextbridge-itip-details li::before {
+  font-family: Icons;
+  display: inline-block;
+  width: 1.4em;
+  opacity: .6;
+}
+
+li.nextbridge-itip-when::before {
+  content: "\f017";
+}
+
+li.nextbridge-itip-where::before {
+  content: "\f3c5";
+}
+
+li.nextbridge-itip-who::before {
+  content: "\f007";
+}
+
+.nextbridge-itip-status:not(:empty) {
+  margin-top: .5rem;
+  font-weight: bold;
+}
+
+.nextbridge-itip-buttons:not(:empty) {
+  margin-top: .75rem;
+}
+
+.nextbridge-itip-buttons .btn {
+  margin: 0 .5rem .25rem 0;
+}
+
+.nextbridge-itip-buttons .btn.active {
+  box-shadow: inset 0 0 0 2px #37beff;
+}
+
+html.dark-mode .nextbridge-itip {
+  background: #2a3439;
+  border-color: #4d6066;
+  border-left-color: #37beff;
+}
+
+html.dark-mode .nextbridge-itip.nextbridge-itip-cancel {
+  border-left-color: #ff5552;
+}

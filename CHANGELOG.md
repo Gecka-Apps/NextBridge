@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Invitation banner in the message view (inside Nextcloud): title, time in the browser's time zone, place, organizer and recurrence of a calendar invitation, with Accept / Maybe / Decline buttons. Accept and Maybe put the event with the user's PARTSTAT into a Nextcloud calendar; all three send a METHOD:REPLY to the organizer through Roundcube's SMTP (new action `plugin.nextbridge-itip-reply`, helper class `nextbridge_itip`). Cancellations offer "Update calendar"; replies to the user's own invitations show the answer.
+- The calendar picker preselects the calendar used last.
+- The banner remembers what was done with an invitation (the answer sent, "In your Nextcloud calendar") as IMAP keywords on the message (`$NBACCEPTED`, `$NBTENTATIVE`, `$NBDECLINED`, `$NBINCALENDAR`), so it is still shown after a reload, on other devices and after replication.
+- Replies carry DTSTART/DTEND/DURATION, LOCATION, the VTIMEZONE components and X-MICROSOFT-CDO-OWNERAPPTID, like Outlook's and Google's, for more reliable matching by Exchange.
+- New localized labels for the banner (en_US, de_DE, fr_FR, pt_BR).
+
+### Fixed
+
+- Inside Nextcloud, messages could not be dragged to folders when the frame was 1024 px wide or less at page load: Elastic takes that for a touch device. With a mouse or trackpad NextBridge switches dragging back on (its script is now also loaded in the main mail view).
+
+- Exchange invitations were not found again in the calendar: their long UID is folded over two lines, and the bridge reads only the first line. NextBridge now unfolds the event before it hands it to the bridge.
+
+- "Nextcloud file bridge not available" right after a page load: the bridge app injects the bridge only on the frame's load event (after every image has arrived). When the bridge is missing, NextBridge now asks for the injection at once.
+
 ## [1.1.0] - 2026-02-09
 
 ### Changed

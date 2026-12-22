@@ -15,6 +15,9 @@ var nextbridge_current_attachment_id = null;
 var nextbridge_current_attachment_mime = null;
 
 window.rcmail && rcmail.addEventListener('init', function () {
+    // After the skin's own init handler, which may have switched dragging off
+    setTimeout(nextbridge_restore_drag, 0);
+
     var hasAttachments = rcmail.env.attachments && Object.keys(rcmail.env.attachments).length > 0;
 
     // Listen for attachment menu opening to capture the attachment ID and enable/disable calendar button
@@ -72,6 +75,9 @@ window.rcmail && rcmail.addEventListener('init', function () {
         }
         // Mail preview - add "Save all" button
         else if ((rcmail.env.action == 'show' || rcmail.env.action == 'preview') && hasAttachments) {
+            // Calendar invitation: banner with title, time, place and answer buttons
+            nextbridge_itip_init();
+
             var header_links = $('#message-header .header-links');
             if (header_links.length) {
                 var existingBtn = header_links.find('.nextbridge-saveall');
@@ -98,6 +104,26 @@ window.rcmail && rcmail.addEventListener('init', function () {
 });
 
 /**
+ * Give the message list its drag & drop back inside Nextcloud.
+ *
+ * Elastic (and skins based on it) takes a window of 1024 px or less for a touch device and
+ * switches dragging off. Inside Nextcloud the window is the frame, narrower than the browser
+ * by Nextcloud's navigation, so dragging came and went with the frame's width at page load.
+ * With a mouse or trackpad dragging is wanted whatever the width.
+ */
+function nextbridge_restore_drag() {
+    if (!nextbridge_nextcloud_window() || !window.matchMedia
+        || !window.matchMedia('(any-pointer: fine)').matches || window.matchMedia('(pointer: coarse)').matches) {
+        return;
+    }
+    var list = rcmail.message_list;
+    if (list && rcmail.gui_objects.folderlist && typeof list.draggable === 'boolean' && !list.draggable) {
+        list.draggable = true;
+        list.dblclick_time = 500; // Roundcube's default; Elastic sets 0 in touch mode
+    }
+}
+
+/**
  * Get the Nextcloud bridge, searching up the frame hierarchy if needed.
  */
 function nextbridge_get_bridge() {
@@ -118,7 +144,53 @@ function nextbridge_get_bridge() {
             break;
         }
     }
+    return nextbridge_request_injection();
+}
+
+/**
+ * Find the Roundcube window that Nextcloud embeds, i.e. the one whose frame element is
+ * the frame of the mail_roundcube app (id "mail_roundcube-frame" or name "mail_roundcube").
+ * Roundcube's own inner frames (message preview) are passed over.
+ *
+ * @returns {Window|null} That window, or null when Roundcube is not embedded in Nextcloud.
+ */
+function nextbridge_nextcloud_window() {
+    try {
+        var win = window;
+        while (win !== win.parent) {
+            var frame = win.frameElement;
+            if (frame && (frame.id === 'mail_roundcube-frame' || frame.name === 'mail_roundcube')) {
+                return win;
+            }
+            win = win.parent;
+        }
+    } catch (e) {
+        // Cross-origin access denied
+    }
     return null;
+}
+
+/**
+ * Ask Nextcloud to inject the bridge now.
+ *
+ * mail_roundcube_bridge injects window.NextcloudBridge into the Roundcube frame on the
+ * frame's "load" event, which fires only after every image of a page has arrived. A
+ * click before that found no bridge. Firing "load" on the frame makes the app inject
+ * at once (synchronously); then look again.
+ *
+ * @returns {Object|null} The bridge, or null.
+ */
+function nextbridge_request_injection() {
+    var win = nextbridge_nextcloud_window();
+    if (!win) {
+        return null;
+    }
+    try {
+        win.frameElement.dispatchEvent(new Event('load'));
+        return win.NextcloudBridge || null;
+    } catch (e) {
+        return null;
+    }
 }
 
 /**
@@ -599,8 +671,11 @@ function nextbridge_download_attachment_text(attachmentId) {
  *
  * @param {Array} calendars - List of available calendars
  * @param {string} icsContent - The ICS content to add
+ * @param {Function} [onSaved] - Called after the event was saved
  */
-function nextbridge_show_calendar_picker(calendars, icsContent) {
+function nextbridge_show_calendar_picker(calendars, icsContent, onSaved) {
+    var lastUrl = nextbridge_last_calendar();
+
     // Build dialog HTML
     var dialogHtml = '<div id="nextbridge-calendar-dialog">' +
         '<p>' + rcmail.gettext('nextbridge.selectcalendar') + '</p>' +
@@ -609,7 +684,8 @@ function nextbridge_show_calendar_picker(calendars, icsContent) {
     calendars.forEach(function(cal, index) {
         var safeColor = cal.color && /^#[0-9a-fA-F]{3,8}$/.test(cal.color) ? cal.color : '';
         var colorStyle = safeColor ? ' style="border-left: 4px solid ' + safeColor + '; padding-left: 8px;"' : '';
-        dialogHtml += '<option value="' + index + '"' + colorStyle + '>' + nextbridge_escape_html(cal.displayname) + '</option>';
+        var selected = lastUrl && cal.url === lastUrl ? ' selected' : '';
+        dialogHtml += '<option value="' + index + '"' + colorStyle + selected + '>' + nextbridge_escape_html(cal.displayname) + '</option>';
     });
 
     dialogHtml += '</select></div>';
@@ -634,7 +710,8 @@ function nextbridge_show_calendar_picker(calendars, icsContent) {
                     var selectedIndex = $('#nextbridge-calendar-select').val();
                     var selectedCalendar = calendars[selectedIndex];
                     $(this).dialog('close');
-                    nextbridge_save_to_calendar(selectedCalendar.url, icsContent);
+                    nextbridge_last_calendar(selectedCalendar.url);
+                    nextbridge_save_to_calendar(selectedCalendar.url, icsContent, onSaved);
                 }
             }
         ],
@@ -649,15 +726,21 @@ function nextbridge_show_calendar_picker(calendars, icsContent) {
  *
  * @param {string} calendarUrl - The calendar URL
  * @param {string} icsContent - The ICS content
+ * @param {Function} [onSaved] - Called after the event was saved
  */
-function nextbridge_save_to_calendar(calendarUrl, icsContent) {
+function nextbridge_save_to_calendar(calendarUrl, icsContent, onSaved) {
     var lock = rcmail.set_busy(true, 'saving');
 
-    nextbridge_get_bridge().addToCalendar(calendarUrl, icsContent)
+    // Unfold: the bridge reads the UID from one line only; a folded UID (Exchange) would be cut,
+    // and the event would not be found again to update it
+    nextbridge_get_bridge().addToCalendar(calendarUrl, icsContent.replace(/\r?\n[ \t]/g, ''))
         .then(function(result) {
             rcmail.set_busy(false, null, lock);
             var messageKey = result && result.updated ? 'nextbridge.eventupdated' : 'nextbridge.eventadded';
             rcmail.display_message(rcmail.gettext(messageKey), 'confirmation');
+            if (onSaved) {
+                onSaved(result);
+            }
         })
         .catch(function(error) {
             rcmail.set_busy(false, null, lock);
@@ -696,4 +779,614 @@ function nextbridge_escape_html(text) {
     var div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+}
+
+/**
+ * Get or set the calendar used last (remembered in the browser).
+ *
+ * @param {string} [url] - Calendar URL to remember
+ * @returns {string|null} The remembered calendar URL
+ */
+function nextbridge_last_calendar(url) {
+    try {
+        if (url) {
+            window.localStorage.setItem('nextbridge.lastCalendar', url);
+        }
+        return window.localStorage.getItem('nextbridge.lastCalendar');
+    } catch (e) {
+        return null;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Calendar invitations: banner with title, time, place and answer buttons
+// ---------------------------------------------------------------------------
+
+/** @type {jQuery|null} The banner of the message shown */
+var nextbridge_itip_banner = null;
+
+/** @type {Object} What was done with the invitation: {status, calendar} (kept on the message as IMAP keywords) */
+var nextbridge_itip_state = { status: null, calendar: false };
+
+/**
+ * Show a banner for a calendar invitation (or update, cancellation, reply) in the message view.
+ * Only inside Nextcloud: the buttons need the bridge.
+ */
+function nextbridge_itip_init() {
+    if (!nextbridge_nextcloud_window()) {
+        return;
+    }
+
+    var partId = nextbridge_find_calendar_part();
+    if (!partId) {
+        return;
+    }
+
+    var saved = rcmail.env.nextbridge_itip_state || {};
+    nextbridge_itip_state = { status: saved.status || null, calendar: !!saved.calendar };
+
+    rcmail.addEventListener('plugin.nextbridge_itip_replied', function(data) {
+        rcmail.display_message(rcmail.gettext('nextbridge.itipreplysent'), 'confirmation');
+        nextbridge_itip_state.status = (data && data.status ? data.status : '').toUpperCase();
+        nextbridge_itip_show_state();
+    });
+
+    nextbridge_download_attachment_text(partId)
+        .then(function(ics) {
+            var event = nextbridge_ics_parse(ics);
+            if (event) {
+                nextbridge_itip_render(event, ics, partId);
+            }
+        })
+        .catch(function() {
+            // No banner; the attachment menu still offers "Add to calendar"
+        });
+}
+
+/**
+ * Find the calendar part among the message's attachments.
+ *
+ * @returns {string|null} MIME part ID
+ */
+function nextbridge_find_calendar_part() {
+    var attachments = rcmail.env.attachments || {};
+    for (var id in attachments) {
+        if (!Object.prototype.hasOwnProperty.call(attachments, id)) {
+            continue;
+        }
+        var att = attachments[id];
+        var mimeType = typeof att === 'string' ? att : (att && att.mimetype);
+        var filename = att && typeof att === 'object' ? (att.name || att.filename || '') : nextbridge_get_filename_from_dom(id);
+        if (nextbridge_is_calendar_file(mimeType, filename)) {
+            return id;
+        }
+    }
+    return null;
+}
+
+/**
+ * Build and insert the banner.
+ *
+ * @param {Object} event - Parsed VEVENT (nextbridge_ics_parse)
+ * @param {string} ics - The calendar text
+ * @param {string} partId - MIME part ID of the calendar text
+ */
+function nextbridge_itip_render(event, ics, partId) {
+    var emails = rcmail.env.nextbridge_emails || [];
+    var method = event.method;
+
+    var organizer = event.get('ORGANIZER');
+    var organizerEmail = organizer ? nextbridge_ics_mailto(organizer.value) : '';
+    var organizerName = organizer ? (organizer.params.CN || organizerEmail) : '';
+    var isOrganizer = organizerEmail !== '' && emails.indexOf(organizerEmail) >= 0;
+
+    var me = null;
+    event.all('ATTENDEE').forEach(function(att) {
+        if (!me && emails.indexOf(nextbridge_ics_mailto(att.value)) >= 0) {
+            me = att;
+        }
+    });
+    var rsvp = !me || String(me.params.RSVP || '').toUpperCase() !== 'FALSE';
+
+    var kind;
+    if (method === 'REQUEST') {
+        kind = isOrganizer ? 'itipevent' : 'itipinvitation';
+    } else if (method === 'PUBLISH') {
+        kind = 'itipevent';
+    } else if (method === 'CANCEL') {
+        kind = 'itipcancelled';
+    } else if (method === 'REPLY') {
+        kind = 'itipreply';
+    } else {
+        return;
+    }
+
+    var summary = event.get('SUMMARY');
+    var location = event.get('LOCATION');
+    var banner = $('<div class="nextbridge-itip" role="region">').addClass('nextbridge-itip-' + method.toLowerCase());
+    $('<div class="nextbridge-itip-kind">').text(rcmail.gettext('nextbridge.' + kind)).appendTo(banner);
+    $('<div class="nextbridge-itip-title">').text(summary ? nextbridge_ics_unescape(summary.value) : '-').appendTo(banner);
+
+    var details = $('<ul class="nextbridge-itip-details">').appendTo(banner);
+    var when = nextbridge_itip_when(event);
+    if (when) {
+        if (event.get('RRULE')) {
+            when += ' · ' + rcmail.gettext('nextbridge.itiprepeats');
+        }
+        $('<li class="nextbridge-itip-when">').text(when).appendTo(details);
+    }
+    if (location && location.value) {
+        var place = nextbridge_ics_unescape(location.value);
+        var item = $('<li class="nextbridge-itip-where">').appendTo(details);
+        if (/^https?:\/\/\S+$/i.test(place)) {
+            $('<a target="_blank" rel="noopener noreferrer">').attr('href', place).text(place).appendTo(item);
+        } else {
+            item.text(place);
+        }
+    }
+
+    if (method === 'REPLY') {
+        // Someone answered one of the user's invitations
+        var replier = event.all('ATTENDEE')[0];
+        var replyStatus = replier ? String(replier.params.PARTSTAT || '').toLowerCase().replace('-', '') : '';
+        if (replier && /^(accepted|tentative|declined)$/.test(replyStatus)) {
+            var replierName = replier.params.CN || nextbridge_ics_mailto(replier.value);
+            $('<li class="nextbridge-itip-who">')
+                .text(rcmail.gettext('nextbridge.itipreply' + replyStatus).replace('$name', replierName))
+                .appendTo(details);
+        }
+    } else if (organizer && !isOrganizer) {
+        $('<li class="nextbridge-itip-who">')
+            .text(rcmail.gettext('nextbridge.itiporganizer').replace('$name', organizerName))
+            .appendTo(details);
+    }
+
+    $('<div class="nextbridge-itip-status">').appendTo(banner);
+    var buttons = $('<div class="nextbridge-itip-buttons">').appendTo(banner);
+
+    if (method === 'REQUEST' && !isOrganizer) {
+        [
+            ['ACCEPTED', 'itipaccept', 'btn-primary'],
+            ['TENTATIVE', 'itiptentative', 'btn-secondary'],
+            ['DECLINED', 'itipdecline', 'btn-secondary']
+        ].forEach(function(def) {
+            $('<button type="button" class="btn">')
+                .addClass(def[2] + ' nextbridge-itip-' + def[0].toLowerCase())
+                .attr('data-status', def[0])
+                .text(rcmail.gettext('nextbridge.' + def[1]))
+                .on('click', function() {
+                    nextbridge_itip_respond(def[0], ics, partId, rsvp);
+                })
+                .appendTo(buttons);
+        });
+    } else if (method === 'REQUEST' || method === 'PUBLISH' || method === 'CANCEL') {
+        $('<button type="button" class="btn btn-secondary nextbridge-itip-add">')
+            .text(rcmail.gettext(method === 'CANCEL' || nextbridge_itip_state.calendar
+                ? 'nextbridge.itipupdatecalendar' : 'nextbridge.addtocalendar'))
+            .on('click', function() {
+                nextbridge_itip_to_calendar(ics, function() {
+                    nextbridge_itip_calendar_saved();
+                });
+            })
+            .appendTo(buttons);
+    }
+
+    nextbridge_itip_banner = banner;
+
+    var target = $('#message-objects');
+    if (!target.length) {
+        target = $('#messagebody');
+    }
+    target.prepend(banner);
+    nextbridge_itip_show_state();
+}
+
+/**
+ * The event went into the calendar without an answer: remember it on the message.
+ */
+function nextbridge_itip_calendar_saved() {
+    nextbridge_itip_state.calendar = true;
+    nextbridge_itip_show_state();
+    rcmail.http_post('plugin.nextbridge-itip-mark', { _uid: rcmail.env.uid, _mbox: rcmail.env.mailbox });
+}
+
+/**
+ * Answer an invitation.
+ *
+ * Accept and tentative: put the event into a Nextcloud calendar with the user's answer,
+ * then send the reply to the organizer. Decline: only send the reply; nothing is added.
+ *
+ * @param {string} status - ACCEPTED, TENTATIVE or DECLINED
+ * @param {string} ics - The invitation
+ * @param {string} partId - MIME part ID of the invitation
+ * @param {boolean} rsvp - Whether the organizer asked for an answer
+ */
+function nextbridge_itip_respond(status, ics, partId, rsvp) {
+    var sendReply = function(inCalendar) {
+        if (inCalendar) {
+            nextbridge_itip_state.calendar = true;
+            nextbridge_itip_show_state();
+        }
+        if (!rsvp) {
+            // No answer wanted: only remember what was done
+            nextbridge_itip_state.status = status;
+            nextbridge_itip_show_state();
+            if (inCalendar) {
+                rcmail.http_post('plugin.nextbridge-itip-mark', { _uid: rcmail.env.uid, _mbox: rcmail.env.mailbox });
+            }
+            return;
+        }
+        var lock = rcmail.set_busy(true, 'sendingmessage');
+        rcmail.http_post('plugin.nextbridge-itip-reply', {
+            _uid: rcmail.env.uid,
+            _mbox: rcmail.env.mailbox,
+            _part: partId,
+            _status: status.toLowerCase(),
+            _calendar: inCalendar ? 1 : 0
+        }, lock);
+    };
+
+    if (status === 'DECLINED') {
+        sendReply(false);
+        return;
+    }
+
+    var updated = nextbridge_ics_set_partstat(ics, status, rcmail.env.nextbridge_emails || []);
+    nextbridge_itip_to_calendar(updated, function() {
+        sendReply(true);
+    });
+}
+
+/**
+ * Let the user pick a calendar and put the event into it.
+ *
+ * @param {string} ics - The calendar text
+ * @param {Function} [onSaved] - Called after the event was saved
+ */
+function nextbridge_itip_to_calendar(ics, onSaved) {
+    var bridge = nextbridge_get_bridge();
+    if (!bridge) {
+        rcmail.display_message(rcmail.gettext('nextbridge.bridgeunavailable'), 'error');
+        return;
+    }
+
+    var lock = rcmail.set_busy(true, 'loading');
+    bridge.getCalendars()
+        .then(function(calendars) {
+            rcmail.set_busy(false, null, lock);
+            if (!calendars || !calendars.length) {
+                rcmail.display_message(rcmail.gettext('nextbridge.nocalendars'), 'error');
+                return;
+            }
+            nextbridge_show_calendar_picker(calendars, ics, onSaved);
+        })
+        .catch(function(error) {
+            rcmail.set_busy(false, null, lock);
+            var errorMessage = error && error.message ? error.message : String(error);
+            rcmail.display_message(rcmail.gettext('nextbridge.calendarerror').replace('$error', errorMessage), 'error');
+        });
+}
+
+/**
+ * Show in the banner what was done with the invitation (answer, calendar).
+ */
+function nextbridge_itip_show_state() {
+    if (!nextbridge_itip_banner) {
+        return;
+    }
+    var status = nextbridge_itip_state.status;
+    var lines = [];
+    if (/^(ACCEPTED|TENTATIVE|DECLINED)$/.test(status || '')) {
+        lines.push(rcmail.gettext('nextbridge.itipyourstatus')
+            .replace('$status', rcmail.gettext('nextbridge.itipstatus' + status.toLowerCase())));
+    }
+    if (nextbridge_itip_state.calendar) {
+        lines.push(rcmail.gettext('nextbridge.itipincalendar'));
+    }
+
+    var box = nextbridge_itip_banner.find('.nextbridge-itip-status').empty();
+    lines.forEach(function(text) {
+        $('<div>').text(text).appendTo(box);
+    });
+
+    nextbridge_itip_banner.find('.nextbridge-itip-buttons button[data-status]').each(function() {
+        var active = $(this).attr('data-status') === status;
+        $(this).toggleClass('active', active).attr('aria-pressed', active ? 'true' : 'false');
+    });
+    if (nextbridge_itip_state.calendar) {
+        nextbridge_itip_banner.find('.nextbridge-itip-add').text(rcmail.gettext('nextbridge.itipupdatecalendar'));
+    }
+}
+
+/**
+ * Set the user's PARTSTAT in every VEVENT of a calendar text (and drop RSVP).
+ *
+ * @param {string} ics - The calendar text
+ * @param {string} status - The new participation status
+ * @param {Array} emails - The user's addresses (lowercase)
+ * @returns {string}
+ */
+function nextbridge_ics_set_partstat(ics, status, emails) {
+    var inEvent = false;
+    var depth = 0;
+
+    return ics.replace(/\r?\n[ \t]/g, '').split(/\r?\n/).map(function(line) {
+        var prop = nextbridge_ics_line(line);
+        if (!prop) {
+            return line;
+        }
+        if (!inEvent) {
+            if (prop.name === 'BEGIN' && prop.value.trim().toUpperCase() === 'VEVENT') {
+                inEvent = true;
+                depth = 0;
+            }
+            return line;
+        }
+        if (prop.name === 'BEGIN') {
+            depth++;
+        } else if (prop.name === 'END') {
+            if (depth === 0) {
+                inEvent = false;
+            } else {
+                depth--;
+            }
+        } else if (depth === 0 && prop.name === 'ATTENDEE' && emails.indexOf(nextbridge_ics_mailto(prop.value)) >= 0) {
+            var params = prop.rawParams.filter(function(p) {
+                return !/^(PARTSTAT|RSVP)=/i.test(p);
+            });
+            params.push('PARTSTAT=' + status);
+            return 'ATTENDEE;' + params.join(';') + ':' + prop.value;
+        }
+        return line;
+    }).join('\r\n');
+}
+
+/**
+ * Parse the METHOD and the first VEVENT of a calendar text (properties of VALARM etc. skipped).
+ *
+ * @param {string} text - The calendar text
+ * @returns {Object|null} {method, props, get(name), all(name)}
+ */
+function nextbridge_ics_parse(text) {
+    var lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+    var method = '';
+    var props = null;
+    var depth = 0;
+
+    for (var i = 0; i < lines.length; i++) {
+        var prop = nextbridge_ics_line(lines[i]);
+        if (!prop) {
+            continue;
+        }
+        if (props === null) {
+            if (prop.name === 'METHOD') {
+                method = prop.value.trim().toUpperCase();
+            } else if (prop.name === 'BEGIN' && prop.value.trim().toUpperCase() === 'VEVENT') {
+                props = [];
+            }
+            continue;
+        }
+        if (prop.name === 'BEGIN') {
+            depth++;
+        } else if (prop.name === 'END') {
+            if (depth === 0) {
+                break;
+            }
+            depth--;
+        } else if (depth === 0) {
+            props.push(prop);
+        }
+    }
+
+    if (props === null) {
+        return null;
+    }
+
+    return {
+        method: method || 'PUBLISH',
+        props: props,
+        get: function(name) {
+            for (var j = 0; j < props.length; j++) {
+                if (props[j].name === name) {
+                    return props[j];
+                }
+            }
+            return null;
+        },
+        all: function(name) {
+            return props.filter(function(p) { return p.name === name; });
+        }
+    };
+}
+
+/**
+ * Split an unfolded content line into name, parameters and value.
+ * The value starts at the first colon outside double quotes.
+ *
+ * @param {string} line - The content line
+ * @returns {Object|null} {name, params (by upper-case name), rawParams, value}
+ */
+function nextbridge_ics_line(line) {
+    var inQuotes = false;
+    for (var i = 0; i < line.length; i++) {
+        var c = line.charAt(i);
+        if (c === '"') {
+            inQuotes = !inQuotes;
+        } else if (c === ':' && !inQuotes) {
+            var parts = [];
+            var current = '';
+            var quoted = false;
+            var head = line.substring(0, i);
+            for (var j = 0; j < head.length; j++) {
+                var h = head.charAt(j);
+                if (h === '"') {
+                    quoted = !quoted;
+                }
+                if (h === ';' && !quoted) {
+                    parts.push(current);
+                    current = '';
+                } else {
+                    current += h;
+                }
+            }
+            parts.push(current);
+
+            var name = parts.shift().toUpperCase();
+            var params = {};
+            parts.forEach(function(p) {
+                var eq = p.indexOf('=');
+                if (eq > 0) {
+                    params[p.substring(0, eq).toUpperCase()] = p.substring(eq + 1).replace(/^"|"$/g, '');
+                }
+            });
+            return { name: name, params: params, rawParams: parts, value: line.substring(i + 1) };
+        }
+    }
+    return null;
+}
+
+/**
+ * Unescape a TEXT value.
+ *
+ * @param {string} value - Escaped text
+ * @returns {string}
+ */
+function nextbridge_ics_unescape(value) {
+    return value.replace(/\\([\\;,nN])/g, function(m, c) {
+        return c === 'n' || c === 'N' ? '\n' : c;
+    });
+}
+
+/**
+ * Email address of a CAL-ADDRESS (mailto:...), lowercase.
+ *
+ * @param {string} value - The property value
+ * @returns {string}
+ */
+function nextbridge_ics_mailto(value) {
+    return value.trim().replace(/^mailto:/i, '').toLowerCase();
+}
+
+/**
+ * Read a DATE or DATE-TIME property (UTC, with TZID, or floating).
+ *
+ * @param {Object|null} prop - The property
+ * @returns {Object|null} {date, allDay, tzid (set when the zone is unknown to the browser)}
+ */
+function nextbridge_ics_date(prop) {
+    if (!prop) {
+        return null;
+    }
+    var m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/.exec(prop.value.trim());
+    if (!m) {
+        return null;
+    }
+    var y = +m[1];
+    var mo = +m[2] - 1;
+    var d = +m[3];
+    if (!m[4]) {
+        return { date: new Date(y, mo, d), allDay: true };
+    }
+    var h = +m[4];
+    var mi = +m[5];
+    var s = +(m[6] || 0);
+    if (m[7]) {
+        return { date: new Date(Date.UTC(y, mo, d, h, mi, s)), allDay: false };
+    }
+
+    var tzid = prop.params.TZID ? prop.params.TZID.replace(/^\//, '') : '';
+    if (tzid) {
+        // Wall time in tzid -> instant: subtract the zone's offset at that time (twice, for DST edges)
+        var wall = Date.UTC(y, mo, d, h, mi, s);
+        var offset = nextbridge_tz_offset(wall, tzid);
+        if (offset !== null) {
+            var time = wall - offset;
+            var offset2 = nextbridge_tz_offset(time, tzid);
+            if (offset2 !== null && offset2 !== offset) {
+                time = wall - offset2;
+            }
+            return { date: new Date(time), allDay: false };
+        }
+        // Zone unknown to the browser (e.g. Windows names): show the time as written, with the zone
+        return { date: new Date(y, mo, d, h, mi, s), allDay: false, tzid: tzid };
+    }
+
+    return { date: new Date(y, mo, d, h, mi, s), allDay: false };
+}
+
+/**
+ * Offset of a time zone from UTC at a given time.
+ *
+ * @param {number} timestamp - Milliseconds since the epoch
+ * @param {string} tzid - IANA zone name
+ * @returns {number|null} Offset in milliseconds, null if the browser doesn't know the zone
+ */
+function nextbridge_tz_offset(timestamp, tzid) {
+    try {
+        var parts = {};
+        new Intl.DateTimeFormat('en-US', {
+            timeZone: tzid,
+            hourCycle: 'h23',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+        }).formatToParts(new Date(timestamp)).forEach(function(p) {
+            parts[p.type] = p.value;
+        });
+        var asUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+        return asUtc - timestamp;
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Human-readable time of an event, in the browser's time zone and Roundcube's language.
+ *
+ * @param {Object} event - Parsed VEVENT
+ * @returns {string}
+ */
+function nextbridge_itip_when(event) {
+    var start = nextbridge_ics_date(event.get('DTSTART'));
+    if (!start) {
+        return '';
+    }
+    var end = nextbridge_ics_date(event.get('DTEND'));
+    var lang = document.documentElement.lang || undefined;
+    var dateFormat;
+    var timeFormat;
+    try {
+        dateFormat = new Intl.DateTimeFormat(lang, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        timeFormat = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' });
+    } catch (e) {
+        dateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+    }
+
+    if (start.allDay) {
+        var text = dateFormat.format(start.date);
+        if (end && end.allDay) {
+            // DTEND of an all-day event is the day after
+            var last = new Date(end.date.getTime());
+            last.setDate(last.getDate() - 1);
+            if (last > start.date) {
+                text += ' – ' + dateFormat.format(last);
+            }
+        }
+        return text + ' (' + rcmail.gettext('nextbridge.itipallday') + ')';
+    }
+
+    var result = dateFormat.format(start.date) + ', ' + timeFormat.format(start.date);
+    if (end && !end.allDay) {
+        result += ' – ' + (start.date.toDateString() === end.date.toDateString()
+            ? timeFormat.format(end.date)
+            : dateFormat.format(end.date) + ', ' + timeFormat.format(end.date));
+    }
+    if (start.tzid) {
+        result += ' (' + start.tzid + ')';
+    }
+    return result;
 }
