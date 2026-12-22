@@ -19,6 +19,7 @@ NextBridge is a Roundcube plugin that enables seamless Nextcloud integration whe
 - Save email attachments directly to Nextcloud storage
 - Save all attachments from an email to Nextcloud with one click
 - Add calendar invitations (.ics) directly to Nextcloud Calendar
+- Invitation banner: messages with a calendar invitation show its title, time (in your time zone), place and organizer above the message, with **Accept**, **Maybe** and **Decline**. Accepting puts the event into the Nextcloud calendar chosen in the banner (your default calendar is preselected) with your answer; every answer is sent to the organizer as an iTIP reply (RFC 5546). Cancellations get an "Update calendar" button, replies to your own invitations show who answered. Once you answered, the banner shows your answer on top, in its color.
 
 ## How It Works
 
@@ -30,6 +31,8 @@ This plugin uses the Nextcloud file bridge provided by a compatible Nextcloud ap
 4. Add calendar events via CalDAV to Nextcloud Calendar
 
 All file and calendar operations are executed by Nextcloud itself - Roundcube only sends requests via postMessage to the parent window.
+
+The one exception is the answer to an invitation: the bridge writes events directly into the calendar, without Nextcloud's scheduling, so Nextcloud would not notify the organizer. NextBridge therefore sends the reply itself, from the invited identity through Roundcube's SMTP, like any mail client does. Declining sends only the reply and adds nothing to the calendar. With `$config['nextbridge_itip_nextcloud_reply'] = true;` (see `config.inc.php.dist`) the answer is instead saved through Nextcloud's CalDAV server and Nextcloud sends its own reply; NextBridge only steps in when Nextcloud sends nothing. A note for the organizer can be added to any answer; it is sent in NextBridge's reply, since Nextcloud's reply has no room for one.
 
 ## Requirements
 
