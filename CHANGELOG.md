@@ -9,6 +9,8 @@
 - The banner remembers what was done with an invitation (the answer sent, "In your Nextcloud calendar") as IMAP keywords on the message (`$NBACCEPTED`, `$NBTENTATIVE`, `$NBDECLINED`, `$NBINCALENDAR`), so it is still shown after a reload, on other devices and after replication.
 - Replies carry DTSTART/DTEND/DURATION, LOCATION, the VTIMEZONE components and X-MICROSOFT-CDO-OWNERAPPTID, like Outlook's and Google's, for more reliable matching by Exchange.
 - New localized labels for the banner (en_US, de_DE, fr_FR, pt_BR).
+- The banner has its own calendar list (with the calendar's color), preselecting Nextcloud's default calendar (`schedule-default-calendar-URL` of the CalDAV inbox), else the calendar used last. Accept, Maybe and Add to calendar save there without a dialog; the dialog stays as fallback. The list is hidden once the event is in a calendar.
+- An invitation already answered shows it on top of the banner as a colored label ("You accepted this invitation", "Saved in your Nextcloud calendar"); the banner takes the answer's color, and the buttons are offered as "Change your answer".
 
 ### Fixed
 

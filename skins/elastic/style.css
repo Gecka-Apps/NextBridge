@@ -102,9 +102,112 @@ li.nextbridge-itip-who::before {
   content: "\f007";
 }
 
+/* What the user already did, on top of the banner */
 .nextbridge-itip-status:not(:empty) {
-  margin-top: .5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .75rem;
+  margin: 0 0 .6rem 0;
+}
+
+.nextbridge-itip-answer {
+  display: inline-block;
+  padding: .2rem .65rem;
+  border-radius: 1rem;
   font-weight: bold;
+  color: #fff;
+}
+
+.nextbridge-itip-answer::before,
+.nextbridge-itip-saved::before {
+  font-family: Icons;
+  margin-right: .4em;
+}
+
+.nextbridge-itip-answer-accepted {
+  background: #2e7d32;
+}
+
+.nextbridge-itip-answer-accepted::before {
+  content: "\f00c";
+}
+
+.nextbridge-itip-answer-tentative {
+  background: #b26a00;
+}
+
+.nextbridge-itip-answer-tentative::before {
+  content: "\f128";
+}
+
+.nextbridge-itip-answer-declined {
+  background: #c62828;
+}
+
+.nextbridge-itip-answer-declined::before {
+  content: "\f00d";
+}
+
+.nextbridge-itip-saved {
+  opacity: .8;
+}
+
+.nextbridge-itip-saved::before {
+  content: "\f073";
+}
+
+.nextbridge-itip.nextbridge-itip-is-accepted {
+  border-left-color: #2e7d32;
+}
+
+.nextbridge-itip.nextbridge-itip-is-tentative {
+  border-left-color: #b26a00;
+}
+
+.nextbridge-itip.nextbridge-itip-is-declined {
+  border-left-color: #c62828;
+}
+
+/* Calendar chosen in the banner; not offered again once the event is in a calendar */
+.nextbridge-itip-saved-in-calendar .nextbridge-itip-calendar {
+  display: none !important;
+}
+
+/* Calendar chosen in the banner */
+.nextbridge-itip-calendar {
+  margin-top: .75rem;
+}
+
+.nextbridge-itip-calendar label {
+  display: block;
+  margin-bottom: .2rem;
+  font-size: .85rem;
+  opacity: .8;
+}
+
+.nextbridge-itip-calendar-pick {
+  display: flex;
+  align-items: center;
+  max-width: 22rem;
+}
+
+.nextbridge-itip-calendar-color {
+  flex: none;
+  width: .8rem;
+  height: .8rem;
+  border-radius: 50%;
+  margin-right: .5rem;
+}
+
+.nextbridge-itip-change {
+  margin-top: .75rem;
+  font-size: .85rem;
+  opacity: .8;
+}
+
+.nextbridge-itip-change + .nextbridge-itip-buttons:not(:empty) {
+  margin-top: .3rem;
 }
 
 .nextbridge-itip-buttons:not(:empty) {
@@ -127,4 +230,16 @@ html.dark-mode .nextbridge-itip {
 
 html.dark-mode .nextbridge-itip.nextbridge-itip-cancel {
   border-left-color: #ff5552;
+}
+
+html.dark-mode .nextbridge-itip.nextbridge-itip-is-accepted {
+  border-left-color: #2e7d32;
+}
+
+html.dark-mode .nextbridge-itip.nextbridge-itip-is-tentative {
+  border-left-color: #b26a00;
+}
+
+html.dark-mode .nextbridge-itip.nextbridge-itip-is-declined {
+  border-left-color: #c62828;
 }

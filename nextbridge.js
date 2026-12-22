@@ -1045,7 +1045,22 @@ function nextbridge_itip_render(event, ics, partId) {
             .appendTo(details);
     }
 
-    $('<div class="nextbridge-itip-status">').appendTo(banner);
+    $('<div class="nextbridge-itip-status" role="status">').prependTo(banner);
+
+    if (method === 'REQUEST' || method === 'PUBLISH' || method === 'CANCEL') {
+        // The calendar to use, chosen right in the banner (Nextcloud's default calendar first)
+        var calendarRow = $('<div class="nextbridge-itip-calendar">').hide().appendTo(banner);
+        var selectId = 'nextbridge-itip-calendar-' + Date.now();
+        $('<label>').attr('for', selectId).text(rcmail.gettext('nextbridge.itipcalendar')).appendTo(calendarRow);
+        var pick = $('<div class="nextbridge-itip-calendar-pick">').appendTo(calendarRow);
+        $('<span class="nextbridge-itip-calendar-color" aria-hidden="true">').appendTo(pick);
+        $('<select class="form-control custom-select">').attr('id', selectId).appendTo(pick);
+        nextbridge_itip_load_calendars(calendarRow);
+    }
+
+    if (method === 'REQUEST' && !isOrganizer) {
+        $('<div class="nextbridge-itip-change">').text(rcmail.gettext('nextbridge.itipchangeanswer')).hide().appendTo(banner);
+    }
     var buttons = $('<div class="nextbridge-itip-buttons">').appendTo(banner);
 
     if (method === 'REQUEST' && !isOrganizer) {
@@ -1141,13 +1156,152 @@ function nextbridge_itip_respond(status, ics, partId, rsvp) {
     });
 }
 
+/** @type {Array} Calendars offered in the banner */
+var nextbridge_itip_calendars = [];
+
 /**
- * Let the user pick a calendar and put the event into it.
+ * Fill the banner's calendar list and pre-select Nextcloud's default calendar
+ * (else the calendar used last, else the first one). Without calendars the row stays hidden,
+ * and the buttons fall back to the calendar dialog.
+ *
+ * @param {jQuery} row - The banner's calendar row
+ */
+function nextbridge_itip_load_calendars(row) {
+    var bridge = nextbridge_get_bridge();
+    if (!bridge) {
+        return;
+    }
+
+    bridge.getCalendars()
+        .then(function(calendars) {
+            if (!calendars || !calendars.length) {
+                return;
+            }
+            nextbridge_itip_calendars = calendars;
+            return nextbridge_default_calendar(calendars[0].url).then(function(defaultUrl) {
+                var lastUrl = nextbridge_last_calendar();
+                var preferred = [defaultUrl, lastUrl, calendars[0].url];
+                var select = row.find('select').empty();
+                calendars.forEach(function(cal, index) {
+                    $('<option>').val(index).text(cal.displayname).appendTo(select);
+                });
+                for (var i = 0; i < preferred.length; i++) {
+                    var index = nextbridge_calendar_index(calendars, preferred[i]);
+                    if (index >= 0) {
+                        select.val(index);
+                        break;
+                    }
+                }
+                var showColor = function() {
+                    var cal = calendars[select.val()];
+                    var color = cal && /^#[0-9a-fA-F]{3,8}$/.test(cal.color || '') ? cal.color : 'transparent';
+                    row.find('.nextbridge-itip-calendar-color').css('background-color', color);
+                };
+                select.on('change', showColor);
+                showColor();
+                row.show();
+            });
+        })
+        .catch(function() {
+            // Row stays hidden: the buttons ask for the calendar in a dialog
+        });
+}
+
+/**
+ * Find a calendar by URL (absolute or not, trailing slash or not).
+ *
+ * @param {Array} calendars - The calendars
+ * @param {string|null} url - The URL looked for
+ * @returns {number} Its index, or -1
+ */
+function nextbridge_calendar_index(calendars, url) {
+    if (!url) {
+        return -1;
+    }
+    var norm = function(u) {
+        try {
+            u = decodeURIComponent(new URL(u, window.location.href).pathname);
+        } catch (e) {
+            // Keep as it is
+        }
+        return u.replace(/\/+$/, '');
+    };
+    var wanted = norm(url);
+    for (var i = 0; i < calendars.length; i++) {
+        if (norm(calendars[i].url) === wanted) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * Ask Nextcloud's CalDAV server for the user's default calendar
+ * (schedule-default-calendar-URL of the scheduling inbox, a sibling of the calendars).
+ *
+ * @param {string} calendarUrl - URL of any of the user's calendars
+ * @returns {Promise<string|null>} The default calendar's URL, or null
+ */
+function nextbridge_default_calendar(calendarUrl) {
+    var win = nextbridge_nextcloud_window();
+    if (!win || !window.fetch || !calendarUrl) {
+        return Promise.resolve(null);
+    }
+
+    var inbox = calendarUrl.replace(/\/+$/, '').replace(/[^\/]+$/, '') + 'inbox/';
+    var token = null;
+    try {
+        var nc = win.parent;
+        token = (nc.OC && nc.OC.requestToken) || nc.document.head.getAttribute('data-requesttoken');
+    } catch (e) {
+        // No token: the request is likely refused, and the fallback is used
+    }
+
+    var headers = { 'Content-Type': 'application/xml; charset=utf-8', 'Depth': '0' };
+    if (token) {
+        headers.requesttoken = token;
+    }
+
+    return window.fetch(inbox, {
+        method: 'PROPFIND',
+        credentials: 'include',
+        headers: headers,
+        body: '<?xml version="1.0" encoding="utf-8"?>' +
+            '<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' +
+            '<d:prop><c:schedule-default-calendar-URL/></d:prop></d:propfind>'
+    })
+        .then(function(response) {
+            return response.ok ? response.text() : '';
+        })
+        .then(function(text) {
+            if (!text) {
+                return null;
+            }
+            var doc = new DOMParser().parseFromString(text, 'application/xml');
+            var prop = doc.getElementsByTagNameNS('urn:ietf:params:xml:ns:caldav', 'schedule-default-calendar-URL')[0];
+            var href = prop ? prop.getElementsByTagNameNS('DAV:', 'href')[0] : null;
+            return href && href.textContent ? href.textContent.trim() : null;
+        })
+        .catch(function() {
+            return null;
+        });
+}
+
+/**
+ * Put the event into the calendar chosen in the banner, or let the user pick one in a dialog.
  *
  * @param {string} ics - The calendar text
  * @param {Function} [onSaved] - Called after the event was saved
  */
 function nextbridge_itip_to_calendar(ics, onSaved) {
+    var select = nextbridge_itip_banner ? nextbridge_itip_banner.find('.nextbridge-itip-calendar:visible select') : $();
+    var chosen = select.length ? nextbridge_itip_calendars[select.val()] : null;
+    if (chosen) {
+        nextbridge_last_calendar(chosen.url);
+        nextbridge_save_to_calendar(chosen.url, ics, onSaved);
+        return;
+    }
+
     var bridge = nextbridge_get_bridge();
     if (!bridge) {
         rcmail.display_message(rcmail.gettext('nextbridge.bridgeunavailable'), 'error');
@@ -1179,19 +1333,26 @@ function nextbridge_itip_show_state() {
         return;
     }
     var status = nextbridge_itip_state.status;
-    var lines = [];
-    if (/^(ACCEPTED|TENTATIVE|DECLINED)$/.test(status || '')) {
-        lines.push(rcmail.gettext('nextbridge.itipyourstatus')
-            .replace('$status', rcmail.gettext('nextbridge.itipstatus' + status.toLowerCase())));
+    var answered = /^(ACCEPTED|TENTATIVE|DECLINED)$/.test(status || '');
+
+    // On top of the banner: what the user already did with it
+    var box = nextbridge_itip_banner.find('.nextbridge-itip-status').empty();
+    if (answered) {
+        $('<span class="nextbridge-itip-answer">')
+            .addClass('nextbridge-itip-answer-' + status.toLowerCase())
+            .text(rcmail.gettext('nextbridge.itipanswered' + status.toLowerCase()))
+            .appendTo(box);
     }
     if (nextbridge_itip_state.calendar) {
-        lines.push(rcmail.gettext('nextbridge.itipincalendar'));
+        $('<span class="nextbridge-itip-saved">').text(rcmail.gettext('nextbridge.itipincalendar')).appendTo(box);
     }
 
-    var box = nextbridge_itip_banner.find('.nextbridge-itip-status').empty();
-    lines.forEach(function(text) {
-        $('<div>').text(text).appendTo(box);
-    });
+    nextbridge_itip_banner
+        .removeClass('nextbridge-itip-is-accepted nextbridge-itip-is-tentative nextbridge-itip-is-declined')
+        .addClass(answered ? 'nextbridge-itip-is-' + status.toLowerCase() : '');
+    nextbridge_itip_banner.find('.nextbridge-itip-change').toggle(answered);
+    // Already in a calendar: another choice would only put a second copy elsewhere
+    nextbridge_itip_banner.toggleClass('nextbridge-itip-saved-in-calendar', !!nextbridge_itip_state.calendar);
 
     nextbridge_itip_banner.find('.nextbridge-itip-buttons button[data-status]').each(function() {
         var active = $(this).attr('data-status') === status;
